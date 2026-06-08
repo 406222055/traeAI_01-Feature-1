@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Button, Card, Col, Descriptions, Drawer, Form, Input, Row, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { Button, Card, Col, DatePicker, Descriptions, Drawer, Form, Input, Row, Select, Space, Table, Tag, Typography, message } from 'antd';
+import type { Dayjs } from 'dayjs';
+import dayjs from 'dayjs';
 import type { ComplianceItem, Project, Vendor } from '../../shared';
 import { COMPLIANCE_ITEM_STATUSES, COMPLIANCE_ITEM_TYPES } from '../../shared';
 import {
@@ -7,6 +9,7 @@ import {
   fetchComplianceItem,
   fetchComplianceItems,
   updateComplianceItem,
+  type ComplianceItemPayload,
   type ComplianceItemQueryParams,
 } from '../../services/complianceItems';
 import { fetchProjects } from '../../services/projects';
@@ -33,6 +36,28 @@ const STATUS_COLORS: Record<string, string> = {
 function formatDate(value: string | null | undefined) {
   if (!value) return '-';
   return value.split('T')[0];
+}
+
+function toFormValues(item: ComplianceItem): Record<string, unknown> {
+  return {
+    ...item,
+    projectId: item.projectId ?? undefined,
+    issueDate: item.issueDate ? dayjs(item.issueDate) : undefined,
+    expiryDate: item.expiryDate ? dayjs(item.expiryDate) : undefined,
+  };
+}
+
+function toPayload(values: Record<string, unknown>): ComplianceItemPayload {
+  return {
+    vendorId: values.vendorId as string,
+    projectId: values.projectId as string | undefined,
+    type: values.type as string,
+    name: values.name as string,
+    issueDate: (values.issueDate as Dayjs).format('YYYY-MM-DD'),
+    expiryDate: (values.expiryDate as Dayjs).format('YYYY-MM-DD'),
+    status: values.status as string,
+    remark: values.remark as string | undefined,
+  };
 }
 
 export function ComplianceItemsPage() {
@@ -89,6 +114,8 @@ export function ComplianceItemsPage() {
       message.error(error instanceof Error ? error.message : '加载详情失败');
     }
   };
+
+  const issueDate = Form.useWatch('issueDate', form);
 
   return (
     <Row gutter={[16, 16]}>
@@ -163,7 +190,7 @@ export function ComplianceItemsPage() {
                       type="link"
                       onClick={() => {
                         setEditing(record);
-                        form.setFieldsValue({ ...record, projectId: record.projectId ?? undefined });
+                        form.setFieldsValue(toFormValues(record));
                         setFormOpen(true);
                       }}
                     >
@@ -184,12 +211,13 @@ export function ComplianceItemsPage() {
           form={form}
           onFinish={async (values) => {
             try {
+              const payload = toPayload(values);
               if (editing) {
-                await updateComplianceItem(editing.id, values);
-                message.success('合规资料已更新');
+                await updateComplianceItem(editing.id, payload);
+                message.success('合规资料已更新，首页统计和到期预警将同步更新');
               } else {
-                await createComplianceItem(values);
-                message.success('合规资料已创建');
+                await createComplianceItem(payload);
+                message.success('合规资料已创建，首页统计和到期预警将同步更新');
               }
               setFormOpen(false);
               form.resetFields();
@@ -213,10 +241,30 @@ export function ComplianceItemsPage() {
             <Input placeholder="请输入资料名称" />
           </Form.Item>
           <Form.Item label="签发日期" name="issueDate" rules={[{ required: true, message: '请选择签发日期' }]}>
-            <Input placeholder="YYYY-MM-DD，例如 2026-06-01" />
+            <DatePicker style={{ width: '100%' }} format="YYYY-MM-DD" placeholder="请选择签发日期" />
           </Form.Item>
-          <Form.Item label="到期日期" name="expiryDate" rules={[{ required: true, message: '请选择到期日期' }]}>
-            <Input placeholder="YYYY-MM-DD，例如 2026-12-31" />
+          <Form.Item
+            label="到期日期"
+            name="expiryDate"
+            dependencies={['issueDate']}
+            rules={[
+              { required: true, message: '请选择到期日期' },
+              ({ getFieldValue }) => ({
+                validator(_, value: Dayjs | undefined) {
+                  if (!value || !getFieldValue('issueDate') || value.isAfter(getFieldValue('issueDate'))) {
+                    return Promise.resolve();
+                  }
+                  return Promise.reject(new Error('到期日期必须晚于签发日期'));
+                },
+              }),
+            ]}
+          >
+            <DatePicker
+              style={{ width: '100%' }}
+              format="YYYY-MM-DD"
+              placeholder="请选择到期日期"
+              disabledDate={(current) => (issueDate ? current.isBefore(issueDate, 'day') : false)}
+            />
           </Form.Item>
           <Form.Item label="状态" name="status" rules={[{ required: true, message: '请选择状态' }]}>
             <Select placeholder="请选择状态" options={COMPLIANCE_ITEM_STATUSES.map((value) => ({ label: STATUS_LABELS[value] ?? value, value }))} />
